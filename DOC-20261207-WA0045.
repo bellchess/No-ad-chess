@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chess Ladder</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;700&display=swap">
+<meta name="claude:search" content="A chess game against the computer with ten difficulty levels with estimated Elo that go up when you win, captured pieces and an optional move clock. Tap pieces to move, undo, or start a new game. Green tournament-style board, no ads.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#e8ede9;--ink:#17261f;--light:#e9e4cf;--dark:#4f7a62;--mark:#f2c14e}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14201a;--ink:#e6eee9;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14201a;--ink:#e6eee9;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px 'DM Sans',system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 12px}
+h1{font:700 28px 'DM Sans',system-ui,sans-serif;margin:0 0 8px}
+#rungs{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-bottom:10px}
+button{font:inherit;color:inherit;background:transparent;border:1px solid var(--dark);border-radius:6px;padding:10px 4px}
+button[aria-pressed="true"]{background:var(--dark);color:#fff}
+#board{display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);aspect-ratio:1;width:100%}
+.sq{border:0;border-radius:0;padding:0;min-width:0;min-height:0;background:var(--light);font-size:min(10vw,48px);line-height:1;position:relative}
+.sq.d{background:var(--dark)}
+.sq.sel,.sq.last{box-shadow:inset 0 0 0 4px var(--mark)}
+.sq.g{box-shadow:inset 0 0 0 4px var(--mark)}
+.sq.f{box-shadow:inset 0 0 0 4px #2f80ed}
+.sq.g.f{box-shadow:inset 0 0 0 4px var(--mark),inset 0 0 0 8px #2f80ed}
+.sq.can::after{content:"";position:absolute;inset:36%;border-radius:50%;background:var(--mark)}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}
+.b{color:#111;text-shadow:0 0 1px #fff}
+#status{min-height:48px;margin:10px 0}
+#rungs[hidden]{display:none}
+#rungs small{display:block;font-size:11px}
+.tray{min-height:30px;font-size:22px;padding:2px 6px;margin:4px 0;background:#8aa393;border-radius:4px}
+#timebar{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+select{font:inherit;padding:6px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Chess Ladder</h1>
+<div>Level (win to climb)</div>
+<div id="rungs"></div>
+<p><label>Mode <select id="mode"><option value="basic">Built-in computer</option><option value="sf">Stockfish</option><option value="train">Hint mode</option><option value="puzzle">Training puzzles</option></select></label></p>
+<p><label>Play as <select id="side"><option value="w">White</option><option value="b">Black</option><option value="r">Random</option></select></label></p>
+<div id="timebar"><label>Time <select id="limit"><option value="0">No limit</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="20">20 min</option></select></label><strong id="clock"></strong></div>
+<div id="lostW" class="tray" aria-label="Your pieces the computer captured"></div>
+<div id="board"></div>
+<div id="lostB" class="tray" aria-label="Pieces you captured"></div>
+<p id="status" role="status"></p>
+<p><button id="hint" hidden>Show a hint</button> <button id="answer" hidden>Show answer</button> <br><label>Music <select id="music"><option value="off">Off</option><option value="jazz">Jazz</option><option value="mozart">Mozart: Eine kleine Nachtmusik</option><option value="bach">Bach: Prelude in C</option><option value="funk">Funk</option><option value="ska">Ska</option><option value="rock">Rock</option><option value="math">Math rock</option><option value="lake">Arcade fishing rock</option><option value="rach">Rachmaninoff: Prelude in C-sharp minor (short)</option><option value="all">Play all, with fades</option><option value="file">My MIDI file</option></select></label></p>
+<p><label>MIDI file <input type="file" id="midi"></label></p>
+<div class="row"><button id="undo">Undo move</button><button id="new">New game</button></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+// SETTINGS: depth = moves looked ahead, blunder = chance of a random move
+// elo is a rough guess, not a measured rating
+const LEVELS=[[0,1,250],[1,.7,400],[1,.5,500],[1,.3,600],[1,.15,700],[2,.3,800],[2,.15,900],[2,0,1050],[3,.1,1150],[3,0,1300]].map(([depth,blunder,elo])=>({depth,blunder,elo}));
+let me='w',left=0,over=false,tick=Date.now();
+const VALUE={p:100,n:320,b:330,r:500,q:900,k:0};
+const ICON={p:'♟︎',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};
+let game,level=0,sel=null,thinking=false,timer;
+try{level=Math.min(9,Math.max(0,+localStorage.getItem('level')||0))}catch(e){}
+
+function setLevel(n){level=n;try{localStorage.setItem('level',n)}catch(e){}}
+const SKILL=[0,2,4,6,8,10,12,15,17,20];
+let sf=null,sfTimer;
+function stopSF(){clearTimeout(sfTimer);if(sf)sf.terminate();sf=null}
+// Each puzzle: the real game up to the key moment, then the move that was played
+const PUZZLES=[
+['Morphy vs Duke of Brunswick and Count Isouard, 1858','e4 e5 Nf3 d6 d4 Bg4 dxe5 Bxf3 Qxf3 dxe5 Bc4 Nf6 Qb3 Qe7 Nc3 c6 Bg5 b5 Nxb5 cxb5 Bxb5+ Nbd7 O-O-O Rd8 Rxd7 Rxd7 Rd1 Qe6 Bxd7+ Nxd7','Qb8+'],
+['Anderssen vs Kieseritzky, 1851','e4 e5 f4 exf4 Bc4 Qh4+ Kf1 b5 Bxb5 Nf6 Nf3 Qh6 d3 Nh5 Nh4 Qg5 Nf5 c6 g4 Nf6 Rg1 cxb5 h4 Qg6 h5 Qg5 Qf3 Ng8 Bxf4 Qf6 Nc3 Bc5 Nd5 Qxb2 Bd6 Bxg1 e5 Qxa1+ Ke2 Na6 Nxg7+ Kd8','Qf6+'],
+['D. Byrne vs Fischer, 1956','Nf3 Nf6 c4 g6 Nc3 Bg7 d4 O-O Bf4 d5 Qb3 dxc4 Qxc4 c6 e4 Nbd7 Rd1 Nb6 Qc5 Bg4 Bg5 Na4 Qa3 Nxc3 bxc3 Nxe4 Bxe7 Qb6 Bc4 Nxc3 Bc5 Rfe8+ Kf1','Be6'],
+['Kasparov vs Topalov, 1999','e4 d6 d4 Nf6 Nc3 g6 Be3 Bg7 Qd2 c6 f3 b5 Nge2 Nbd7 Bh6 Bxh6 Qxh6 Bb7 a3 e5 O-O-O Qe7 Kb1 a6 Nc1 O-O-O Nb3 exd4 Rxd4 c5 Rd1 Nb6 g3 Kb8 Na5 Ba8 Bh3 d5 Qf4+ Ka7 Rhe1 d4 Nd5 Nbxd5 exd5 Qd6','Rxd4'],
+['Karjakin vs Carlsen, 2016 rapid tiebreak','e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 d3 b5 Bb3 d6 a3 O-O Nc3 Na5 Ba2 Be6 b4 Nc6 Nd5 Nd4 Ng5 Bxd5 exd5 Nd7 Ne4 f5 Nd2 f4 c3 Nf5 Ne4 Qe8 Bb3 Qg6 f3 Bh4 a4 Nf6 Qe2 a5 axb5 axb4 Bd2 bxc3 Bxc3 Ne3 Rfc1 Rxa1 Rxa1 Qe8 Bc4 Kh8 Nxf6 Bxf6 Ra3 e4 dxe4 Bxc3 Rxc3 Qe5 Rc1 Ra8 h3 h6 Kh2 Qd4 Qe1 Qb2 Bf1 Ra2 Rxc7','Ra1'],
+['Carlsen vs Karjakin, 2016 rapid tiebreak','e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 f3 e5 Nb3 Be7 c4 a5 Be3 a4 Nc1 O-O Nc3 Qa5 Qd2 Na6 Be2 Nc5 O-O Bd7 Rb1 Rfc8 b4 axb3 axb3 Qd8 Nd3 Ne6 Nb4 Bc6 Rfd1 h5 Bf1 h4 Qf2 Nd7 g3 Ra3 Bh3 Rca8 Nc2 R3a6 Nb4 Ra5 Nc2 b6 Rd2 Qc7 Rbd1 Bf8 gxh4 Nf4 Bxf4 exf4 Bxd7 Qxd7 Nb4 Ra3 Nxc6 Qxc6 Nb5 Rxb3 Nd4 Qxc4 Nxb3 Qxb3 Qe2 Be7 Kg2 Qe6 h5 Ra3 Rd3 Ra2 R3d2 Ra3 Rd3 Ra7 Rd5 Rc7 Qd2 Qf6 Rf5 Qh4 Rc1 Ra7 Qxf4 Ra2+ Kh1 Qf2 Rc8+ Kh7','Qh6+']];
+const TIPS=[
+'Look at forcing moves first. Giving up the queen pulls away the knight, so the rook can mate.',
+'Ask which piece guards the mating square, then drag it away.',
+'A threatened queen does not have to move if you have a stronger threat.',
+'Ask what a sacrifice opens up. Here it exposes the enemy king.',
+'Look for moves that hit pieces with little room to escape.',
+'Examine every check, even one that seems to lose your queen.'];
+let marks=null;
+// More moments from the same games: [game, half-moves played, lesson, extra moves]
+[[0,18,'A sacrifice can be worth it when your pieces are far more active.'],
+[0,24,'Remove a defender while the enemy pieces are pinned.'],
+[1,34,'Piece activity and cutting off the king can matter more than material.'],
+[2,21,'Look for moves that use an overloaded or poorly defended piece.'],
+[2,29,'A fork or a discovered idea can win back more than you give.'],
+[4,59,'A pawn break can open lines for your waiting pieces.'],
+[0,30,'When the king is trapped, look for checkmate in one.','Qb8+ Nxb8','Rd8#'],
+[1,42,'Check which squares the king can still use.','Qf6+ Nxf6','Be7#']
+].forEach(([i,k,tip,extra,mate])=>{
+  const [name,moves,answer]=PUZZLES[i],all=(moves+' '+(extra||answer)).split(' ');
+  PUZZLES.push([name,all.slice(0,extra?all.length:k).join(' '),mate||all[k]]);TIPS.push(tip);
+});
+function reveal(guess){
+  const answer=PUZZLES[puzzle][2];
+  over=true;sel=null;
+  marks={g:new Chess(game.fen()).move(answer)};
+  draw('Checking with Stockfish…');
+  const done=best=>{
+    stopSF();marks.f=best;
+    draw((guess?'Correct! ':'')+'Game move (gold): '+answer+'. Stockfish (blue): '+(best?best.san:'unavailable')+'. Lesson: '+TIPS[puzzle]);
+  };
+  try{
+    stopSF();
+    const code='importScripts("https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js")';
+    sf=new Worker(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+    sf.onerror=()=>done(null);
+    sf.onmessage=e=>{
+      const m=String(e.data).match(/^bestmove (\w\w)(\w\w)(\w)?/);
+      if(m)done(new Chess(game.fen()).move({from:m[1],to:m[2],promotion:m[3]}));
+    };
+    sfTimer=setTimeout(()=>done(null),15000);
+    sf.postMessage('setoption name Skill Level value 20');
+    sf.postMessage('position fen '+game.fen());
+    sf.postMessage('go movetime 3000');
+  }catch(e){done(null)}
+}
+let puzzle=0;
+const isPuzzle=()=>$('mode').value==='puzzle';
+function loadPuzzle(){
+  const [name,moves]=PUZZLES[puzzle];
+  moves.split(' ').forEach(m=>game.move(m));
+  me=game.turn();thinking=false;$('clock').textContent='';
+  draw('Puzzle '+(puzzle+1)+' of '+PUZZLES.length+': '+name+'. Find the best move for '+(me==='w'?'white':'black')+'. Think: checks, captures, then threats.');
+}
+function newGame(msg){clearTimeout(timer);stopSF();$('hint').hidden=!['train','puzzle'].includes($('mode').value);
+  $('rungs').hidden=isPuzzle();$('new').textContent=isPuzzle()?'Next puzzle':'New game';game=new Chess();sel=null;marks=null;over=false;left=$('limit').value*60000;showClock();
+  if(isPuzzle())return loadPuzzle();
+  const side=$('side').value;me=side==='r'?(Math.random()<.5?'w':'b'):side;
+  thinking=me==='b';draw(msg);
+  if(thinking)timer=setTimeout(cpu,300);
+}
+function showClock(){const s=Math.ceil(left/1000);$('clock').textContent=+$('limit').value?Math.floor(s/60)+':'+String(s%60).padStart(2,'0'):''}
+// the clock only runs on your turn, after your first move
+setInterval(()=>{
+  const now=Date.now(),spent=document.hidden?0:Math.min(1000,now-tick);tick=now;
+  if($('mode').value==='train'||isPuzzle()||!+$('limit').value||over||thinking||game.history().length<2||game.game_over())return;
+  left=Math.max(0,left-spent);showClock();
+  if(!left){over=true;sel=null;draw('Time is up. Tap New game to try again.')}
+},200);
+
+function draw(msg){
+  $('rungs').innerHTML='';
+  LEVELS.forEach((L,i)=>{const b=document.createElement('button');b.innerHTML=(i+1)+'<small>'+($('mode').value==='sf'?'Skill '+SKILL[i]:'~'+L.elo+' Elo')+'</small>';b.setAttribute('aria-pressed',i===level);b.onclick=()=>{setLevel(i);newGame()};$('rungs').append(b)});
+  const last=game.history({verbose:true}).pop();
+  const targets=sel?game.moves({square:sel,verbose:true}).map(m=>m.to):[];
+  for(const [id,color] of [['lostW',me],['lostB',me==='w'?'b':'w']]){
+    // the side that moved captured a piece of the other color
+    const lost=game.history({verbose:true}).filter(m=>m.captured&&m.color!==color).map(m=>ICON[m.captured]);
+    $(id).innerHTML='<span class="'+color+'">'+lost.join(' ')+'</span>';
+  }
+  $('board').innerHTML='';
+  for(let i=0;i<64;i++){
+    // flip the board when you play black
+    const n=me==='w'?i:63-i,r=8-Math.floor(n/8),f=n%8;
+    const s='abcdefgh'[f]+r,p=game.get(s),b=document.createElement('button');
+    b.className='sq'+((r+f)%2?' d':'')+(s===sel?' sel':'')+(!marks&&last&&(s===last.from||s===last.to)?' last':'')+(marks&&marks.g&&(s===marks.g.from||s===marks.g.to)?' g':'')+(marks&&marks.f&&(s===marks.f.from||s===marks.f.to)?' f':'')+(targets.includes(s)?' can':'');
+    if(p){const i=document.createElement('span');i.className=p.color;i.textContent=ICON[p.type];b.append(i)}
+    b.setAttribute('aria-label',s+(p?' '+(p.color==='w'?'white ':'black ')+p.type:''));
+    b.onclick=()=>tap(s);$('board').append(b);
+  }
+  $('answer').hidden=!isPuzzle();$('answer').textContent=over?'Retry puzzle':'Show answer';
+  save();
+  $('status').textContent=msg||(thinking?'Computer is thinking…':game.in_check()?'Check! Your move.':'Your move. You play '+(me==='w'?'white.':'black.'));
+}
+
+function tap(s){
+  if(thinking||over||game.game_over())return;
+  // pawns promote to a queen automatically
+  if(sel&&game.move({from:sel,to:s,promotion:'q'})){
+    sel=null;
+    if(isPuzzle()){
+      const g=game.history().pop();game.undo();
+      if(g.replace(/[+#]/,'')===PUZZLES[puzzle][2].replace(/[+#]/,''))return reveal(g);
+      return draw(g+' is not the game move. Try again, or tap Show answer.');
+    }
+    if(game.game_over())return finish();
+    thinking=true;tick=Date.now();draw();timer=setTimeout(cpu,150);return;
+  }
+  const p=game.get(s);sel=p&&p.color===me?s:null;draw();
+}
+
+function finish(){
+  let msg='Draw. Tap New game to try again.';
+  if(game.in_checkmate()){
+    if(game.turn()!==me){
+      if($('mode').value==='train')msg='You won this practice game!';
+      else if(level<LEVELS.length-1){setLevel(level+1);msg='You won! Tap New game to play level '+(level+1)+'.'}
+      else msg='You beat the top level!';
+    }else msg='Checkmate. Tap New game for a rematch.';
+  }
+  draw(msg);
+}
+
+// Score from the point of view of the side to move
+function score(){
+  let t=0;
+  game.board().forEach((row,r)=>row.forEach((p,f)=>{
+    if(!p)return;
+    const center=7-Math.abs(3.5-r)-Math.abs(3.5-f);
+    let v=VALUE[p.type];
+    if(p.type==='n'||p.type==='b')v+=center*6;
+    if(p.type==='p')v+=center*3+(p.color==='w'?6-r:r-1)*5;
+    t+=p.color===game.turn()?v:-v;
+  }));
+  return t;
+}
+const ordered=()=>game.moves({verbose:true}).sort((a,b)=>(VALUE[b.captured]||0)-(VALUE[a.captured]||0));
+
+// Negamax search with alpha-beta pruning
+function search(depth,a,b,ply){
+  const moves=ordered();
+  if(!moves.length)return game.in_check()?-100000+ply:0;
+  if(game.insufficient_material()||game.in_threefold_repetition())return 0;
+  if(depth<=0){
+    // finish off captures so it does not stop mid-trade
+    const s=score();
+    if(s>=b||depth<=-2)return s;
+    a=Math.max(a,s);
+  }
+  for(const m of moves){
+    if(depth<=0&&!m.captured)continue;
+    game.move(m);const v=-search(depth-1,-b,-a,ply+1);game.undo();
+    if(v>=b)return v;
+    a=Math.max(a,v);
+  }
+  return a;
+}
+
+function play(m){
+  game.move(m);thinking=false;tick=Date.now();
+  game.game_over()?finish():draw();
+}
+// Stockfish runs in a background worker; if it fails, use the built-in computer
+function askStockfish(){
+  const fail=()=>{stopSF();builtIn();if(!game.game_over())draw('Stockfish could not load, so the built-in computer moved. Your turn.')};
+  try{
+    if(!sf){
+      const code='importScripts("https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js")';
+      sf=new Worker(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+    }
+    sf.onerror=fail;
+    sf.onmessage=e=>{
+      const m=String(e.data).match(/^bestmove (\w\w)(\w\w)(\w)?/);
+      if(m){clearTimeout(sfTimer);play({from:m[1],to:m[2],promotion:m[3]})}
+    };
+    sfTimer=setTimeout(fail,15000);
+    sf.postMessage('setoption name Skill Level value '+SKILL[level]);
+    sf.postMessage('position fen '+game.fen());
+    sf.postMessage('go movetime '+(200+level*100));
+  }catch(e){fail()}
+}
+function cpu(){$('mode').value==='sf'?askStockfish():builtIn()}
+function builtIn(){play(pick(LEVELS[level]))}
+function pick(L){
+  const moves=ordered();
+  let best=moves[Math.floor(Math.random()*moves.length)];
+  if(Math.random()>=L.blunder){
+    let top=-Infinity;
+    for(const m of moves){
+      game.move(m);const v=-search(L.depth-1,-Infinity,-top,1);game.undo();
+      if(v>top){top=v;best=m}
+    }
+  }
+  return best;
+}
+
+$('hint').onclick=()=>{
+  if(thinking||over||game.game_over())return;
+  if(isPuzzle()){const t=new Chess(game.fen()).move(PUZZLES[puzzle][2]);sel=t.from;return draw('Hint: move the piece on '+t.from+'.')}
+  const m=pick({depth:2,blunder:0});sel=m.from;draw('Hint: try '+m.from+' to '+m.to+'.');
+};
+$('answer').onclick=()=>over?newGame():reveal(null);
+// Music is synthesized in the browser. Numbers are MIDI notes, 0 is a rest.
+// lead/bass: one note per step. drums: k kick, s snare, h hat. ms: step length.
+const SONGS={
+jazz:{ms:230,wave:'triangle',lead:'64 0 67 71 0 69 67 0 65 0 69 72 0 71 67 0 67 0 71 74 0 72 71 69 72 71 67 0 64 0 0 0 69 0 72 76 0 74 72 0 74 0 72 69 65 0 69 0 71 0 69 67 65 62 65 67 64 0 0 67 60 0 0 0',bass:'36 40 43 45 46 45 43 40 38 41 45 48 47 45 43 42 40 43 47 50 49 47 45 44 45 43 40 37 38 40 41 42 41 45 48 52 51 48 45 43 38 41 45 48 46 45 41 39 43 47 50 53 50 47 45 38 36 40 43 45 43 40 38 37',drums:'k.hhs.hh'},
+bach:{ms:210,wave:'triangle',lead:'60 64 67 72 76 67 72 76 60 64 67 72 76 67 72 76 60 62 69 74 77 69 74 77 60 62 69 74 77 69 74 77 59 62 67 74 77 67 74 77 59 62 67 74 77 67 74 77 60 64 67 72 76 67 72 76 60 64 67 72 76 67 72 76 60 64 69 76 81 69 76 81 60 64 69 76 81 69 76 81 60 62 66 69 74 66 69 74 60 62 66 69 74 66 69 74 59 62 67 74 79 67 74 79 59 62 67 74 79 67 74 79 59 60 64 67 72 64 67 72 59 60 64 67 72 64 67 72',bass:'48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 47 0 0 0 0 0 0 0 47 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 48 0 0 0 0 0 0 0 47 0 0 0 0 0 0 0 47 0 0 0 0 0 0 0 47 0 0 0 0 0 0 0 47 0 0 0 0 0 0 0',drums:'.'},
+mozart:{ms:200,wave:'triangle',lead:'67 0 0 62 67 0 0 62 67 62 67 71 74 0 0 0 72 0 0 69 72 0 0 69 72 69 66 69 62 0 0 0 67 0 67 71 74 0 79 0 78 76 74 0 74 0 72 0 71 74 72 69 71 67 69 66 67 0 71 0 67 0 0 0',bass:'43 0 0 0 43 0 0 0 43 0 43 0 43 0 0 0 50 0 0 0 50 0 0 0 50 0 50 0 50 0 0 0 43 0 47 0 50 0 47 0 50 0 54 0 50 0 45 0 43 0 45 0 47 0 50 0 43 0 50 0 43 0 0 0',drums:'.'},
+funk:{ms:140,wave:'square',lead:'0 0 64 0 0 67 0 64 0 0 69 0 67 0 0 0 0 0 64 0 0 67 0 64 0 0 69 0 67 0 0 0 0 0 69 0 0 72 0 69 0 0 74 0 72 0 71 69 0 0 64 0 0 67 0 64 0 0 69 0 67 0 0 0 76 0 74 0 71 0 0 67 69 0 67 64 0 0 0 0 0 0 69 0 0 72 0 69 0 0 74 0 72 0 71 69 76 0 74 0 71 0 0 67 69 0 67 64 0 0 0 0 0 0 64 0 0 67 0 64 0 0 69 0 67 0 0 0',bass:'40 0 40 52 0 43 0 45 40 0 52 0 50 47 0 43 40 0 40 52 0 43 0 45 40 0 52 0 50 47 0 43 45 0 45 57 0 48 0 50 45 0 57 0 55 52 0 48 40 0 40 52 0 43 0 45 40 0 52 0 50 47 0 43 40 0 40 52 0 43 0 45 40 0 52 0 50 47 0 43 45 0 45 57 0 48 0 50 45 0 57 0 55 52 0 48 40 0 40 52 0 43 0 45 40 0 52 0 50 47 0 43 40 0 40 52 0 43 0 45 40 0 52 0 50 47 0 43',drums:'khhhshkhhkhhshhh'},
+ska:{ms:170,wave:'square',lead:'0 72 0 72 0 72 0 76 0 77 0 77 0 77 0 81 0 79 0 79 0 79 0 83 0 77 0 76 0 74 0 72 72 74 76 0 79 0 76 0 77 76 74 0 72 0 69 0 71 72 74 0 79 77 74 0 72 0 76 0 72 0 0 0',bass:'36 40 43 45 48 45 43 40 41 45 48 50 53 50 48 45 43 47 50 52 55 52 50 47 41 45 43 41 40 38 36 35 36 36 40 40 43 43 45 43 41 41 45 45 48 48 50 48 43 43 47 47 50 50 47 45 36 40 43 40 36 0 43 36',drums:'k.s.k.s.'},
+rock:{ms:210,wave:'sawtooth',lead:'52 52 0 55 0 57 55 0 52 52 0 59 57 0 55 0 48 48 0 55 0 57 55 52 50 50 0 57 55 54 52 50 64 0 67 0 69 0 67 64 71 0 69 67 0 64 0 0 72 71 67 0 69 67 64 0 66 0 69 0 71 0 0 0',bass:'40 40 40 40 40 40 40 40 40 40 40 40 40 40 43 42 36 36 36 36 36 36 36 36 38 38 38 38 38 38 38 38 40 40 40 40 40 40 40 40 43 43 43 43 43 43 43 43 36 36 36 36 36 36 36 36 35 35 35 35 38 38 39 39',drums:'khshkksh'},
+math:{ms:150,wave:'triangle',lead:'64 71 76 74 71 67 69 64 72 76 79 76 71 74 64 71 76 74 71 67 69 64 72 76 79 76 71 74 67 74 79 78 74 71 72 67 76 79 83 79 74 78 64 71 76 74 71 67 69 64 72 76 79 76 71 74 72 76 71 76 69 76 67 71 74 69 74 67 74 66 69 72 76 81 76 72 69 71 74 78 83 78 74 71 79 0 76 71 0 74 67 78 0 74 69 0 72 66 64 71 76 74 71 67 69 64 72 76 79 76 71 74',bass:'40 0 0 47 0 43 0 36 0 0 43 0 45 0 40 0 0 47 0 43 0 36 0 0 43 0 45 0 43 0 0 50 0 47 0 40 0 0 47 0 48 0 40 0 0 47 0 43 0 36 0 0 43 0 45 0 36 0 0 43 0 40 0 38 0 0 45 0 42 0 45 0 0 52 0 48 0 47 0 0 54 0 50 0 43 0 40 0 0 43 0 38 0 42 0 0 45 0 40 0 0 47 0 43 0 36 0 0 43 0 45 0',drums:'khskhsh'},
+lake:{ms:130,wave:'sawtooth',lead:'69 0 69 72 74 0 76 0 79 76 74 0 72 74 69 0 81 0 79 76 0 79 0 74 76 0 74 72 0 69 0 0 69 0 69 72 74 0 76 0 79 76 74 0 72 74 69 0 72 0 74 0 76 79 81 0 84 0 81 79 76 0 79 0 72 0 74 0 76 79 81 0 84 0 81 79 76 0 79 0 81 0 79 76 0 79 0 74 76 0 74 72 0 69 0 0 69 0 69 72 74 0 76 0 79 76 74 0 72 74 69 0 81 0 79 76 0 79 0 74 76 0 74 72 0 69 0 0',bass:'45 45 57 45 45 57 45 57 41 41 53 41 43 43 55 43 45 45 57 45 45 57 45 57 41 41 53 41 43 43 55 43 45 45 57 45 45 57 45 57 41 41 53 41 43 43 55 43 41 41 53 41 41 53 41 53 43 43 55 43 40 40 52 40 41 41 53 41 41 53 41 53 43 43 55 43 40 40 52 40 45 45 57 45 45 57 45 57 41 41 53 41 43 43 55 43 45 45 57 45 45 57 45 57 41 41 53 41 43 43 55 43 45 45 57 45 45 57 45 57 41 41 53 41 43 43 55 43',drums:'khshkhshkkshkhss'}};
+let audio=null,musicTimer,beat=0,noise;
+function note(midi,length,volume,wave){
+  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+  o.type=wave;o.frequency.value=440*Math.pow(2,(midi-69)/12);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(volume,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+length);
+  o.connect(g).connect(master);o.start(t);o.stop(t+length);
+}
+function hit(length,volume){
+  const n=audio.createBufferSource(),g=audio.createGain(),t=audio.currentTime;
+  n.buffer=noise;g.gain.setValueAtTime(volume,t);g.gain.exponentialRampToValueAtTime(.001,t+length);
+  n.connect(g).connect(master);n.start(t);n.stop(t+length);
+}
+// A short impression of the opening of Rachmaninoff's Prelude in C-sharp minor
+SONGS.rach={ms:300,wave:'triangle',drums:'.',
+ lead:'69 0 0 0 68 0 0 0 61 0 0 0 0 0 0 0 '+'0 0 73 0 76 0 75 0 0 0 73 0 72 0 73 0 '.repeat(3)+'0 0 76 0 80 0 78 0 76 0 75 0 73 0 0 0',
+ bass:'33 0 0 0 32 0 0 0 25 0 0 0 0 0 0 0 '+'33 0 0 0 32 0 0 0 25 0 0 0 0 0 0 0 '.repeat(4).trim()};
+let master,midi=null;
+function stopMusic(){clearInterval(musicTimer);if(audio)audio.close();audio=null}
+function startAudio(){
+  stopMusic();audio=new (window.AudioContext||window.webkitAudioContext)();
+  master=audio.createGain();master.connect(audio.destination);
+  noise=audio.createBuffer(1,audio.sampleRate/4,audio.sampleRate);
+  const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+}
+function fade(to){const t=audio.currentTime;master.gain.cancelScheduledValues(t);master.gain.setValueAtTime(master.gain.value,t);master.gain.linearRampToValueAtTime(to,t+2)}
+// all=true plays every song in turn, fading between them
+function playSong(name,all){
+  clearInterval(musicTimer);beat=0;
+  const S=SONGS[name],lead=S.lead.trim().split(' '),bass=S.bass.trim().split(' ');
+  const soft=S.wave==='triangle'?1:.4,len=S.ms/1000;
+  const total=lead.length*Math.max(1,Math.round(40000/(lead.length*S.ms)));
+  if(all){master.gain.value=0;fade(1)}
+  musicTimer=setInterval(()=>{
+    const m=+lead[beat%lead.length],b=+bass[beat%bass.length],k=S.drums[beat%S.drums.length];
+    if(m)note(m,len*2.5,.08*soft,S.wave);
+    if(b)note(b,len*1.8,.12,'triangle');
+    if(k==='k')note(33,.12,.25,'sine');
+    if(k==='s')hit(.14,.09);
+    if(k==='h')hit(.04,.04);
+    beat++;
+    if(all){
+      if(beat===total-Math.round(2000/S.ms))fade(0);
+      if(beat>=total){const names=Object.keys(SONGS);playSong(names[(names.indexOf(name)+1)%names.length],true)}
+    }
+  },S.ms);
+}
+// Reads the notes and tempo from a standard MIDI file
+function readMidi(buffer){
+  const d=new Uint8Array(buffer),events=[];let i=14;
+  const num=n=>{let v=0;while(n--)v=v*256+d[i++];return v};
+  const vary=()=>{let v=0,c;do{c=d[i++];v=v*128+(c&127)}while(c&128);return v};
+  const division=d[12]*256+d[13];
+  while(i<d.length){
+    i+=4;const size=num(4),end=i+size;let tick=0,status=0;
+    while(i<end){
+      tick+=vary();if(d[i]&128)status=d[i++];
+      if(status===255){const type=d[i++],n=vary();if(type===81)events.push({tick,tempo:d[i]*65536+d[i+1]*256+d[i+2]});i+=n}
+      else if(status>=240)i+=vary();
+      else{const kind=status>>4,x=d[i++],y=kind===12||kind===13?0:d[i++];if(kind===9&&y&&(status&15)!==9)events.push({tick,note:x,vel:y})}
+    }
+    i=end;
+  }
+  events.sort((a,b)=>a.tick-b.tick);
+  let time=0,last=0,tempo=500000;const notes=[];
+  for(const e of events){time+=(e.tick-last)*tempo/division/1e6;last=e.tick;if(e.tempo)tempo=e.tempo;else notes.push({time,note:e.note,vel:e.vel})}
+  return notes;
+}
+function playMidi(){
+  let n=0,start=audio.currentTime+.2;
+  musicTimer=setInterval(()=>{
+    while(n<midi.length&&start+midi[n].time<=audio.currentTime){note(midi[n].note,.7,.09*midi[n].vel/127,'triangle');n++}
+    if(n>=midi.length){n=0;start=audio.currentTime+3}
+  },30);
+}
+$('music').onchange=()=>{
+  stopMusic();const v=$('music').value;
+  if(v==='off')return;
+  if(v==='file')return $('midi').click();
+  startAudio();playSong(v==='all'?'jazz':v,v==='all');
+};
+$('midi').onchange=async()=>{
+  const file=$('midi').files[0];if(!file)return;
+  try{startAudio();audio.resume();midi=readMidi(await file.arrayBuffer());if(!midi.length)throw 0;playMidi()}
+  catch(e){stopMusic();draw('That MIDI file could not be read.')}
+};
+$('mode').onchange=()=>newGame();
+$('undo').onclick=()=>{
+  if(isPuzzle()||thinking||over||game.game_over()||game.history().length<2)return;
+  game.undo();game.undo();sel=null;draw();
+};
+$('new').onclick=()=>{if(isPuzzle())puzzle=(puzzle+1)%PUZZLES.length;newGame()};
+$('limit').onchange=()=>newGame();
+$('side').onchange=()=>newGame();
+// Saves the game in this browser so you can continue later
+function save(){
+  try{localStorage.setItem('save',JSON.stringify({mode:$('mode').value,side:$('side').value,limit:$('limit').value,me,left,over,puzzle,moves:isPuzzle()?[]:game.history()}))}catch(e){}
+}
+function restore(){
+  let d=null;try{d=JSON.parse(localStorage.getItem('save'))}catch(e){}
+  if(!d)return newGame();
+  $('mode').value=d.mode;$('side').value=d.side;$('limit').value=d.limit;puzzle=d.puzzle||0;
+  newGame();
+  if(isPuzzle())return;
+  clearTimeout(timer);game=new Chess();d.moves.forEach(m=>game.move(m));
+  me=d.me;left=d.left;over=d.over;showClock();
+  thinking=!over&&!game.game_over()&&game.turn()!==me;
+  draw(over?'Time is up. Tap New game to try again.':game.game_over()?'That game is over. Tap New game.':'');
+  if(thinking)timer=setTimeout(cpu,300);
+}
+document.addEventListener('visibilitychange',save);
+addEventListener('pagehide',save);
+restore();
+</script>
+</body>
+</html>
